@@ -20,10 +20,10 @@ input ─┬─ MSSplit(A: G,R)  ── YOLOv8 backbone A ── P3a, P4a, P5a �
 ```
 
 | TIFF のバンド順 | `channels` | Stream A | Stream B |
-|---|---|---|---|
-| (G, R, NIR) | 3 | G, R | NIR |
-| (G, R, RE) | 3 | G, R | RE |
-| (G, R, NIR, RE) | 4 | G, R | NIR, RE |
+| --------------- | ---------- | -------- | -------- |
+| (G, R, NIR)     | 3          | G, R     | NIR      |
+| (G, R, RE)      | 3          | G, R     | RE       |
+| (G, R, NIR, RE) | 4          | G, R     | NIR, RE  |
 
 ## インストール（Google Colab）
 
@@ -60,7 +60,7 @@ model.train(data="data.yaml", epochs=100, imgsz=1024, hsv_h=0.0, hsv_s=0.0, hsv_
 path: /content/dataset
 train: images/train
 val: images/val
-channels: 4        # 4 = (G,R,NIR,RE), 3 = (G,R,NIR) or (G,R,RE)
+channels: 4 # 4 = (G,R,NIR,RE), 3 = (G,R,NIR) or (G,R,RE)
 names:
   0: mosaic
   1: brown-spot
@@ -69,16 +69,16 @@ names:
 
 ## 追加・変更点
 
-| ファイル | 内容 |
-|---|---|
-| `ultralytics/nn/modules/multispectral.py` | `MSSplit`、`MSFusion`（Concat + 1x1 Conv）、`CMGFusion`（差分＋位置ズレ吸収＋動的ゲート融合） |
-| `ultralytics/cfg/models/v8/yolov8-msmid.yaml` | `MSFusion` を用いたデュアルバックボーンモデル定義 |
-| `ultralytics/cfg/models/v8/yolov8-mscmg.yaml` | `CMGFusion` を用いたデュアルバックボーンモデル定義 |
-| `ultralytics/utils/multispectral.py` | `yolov8{n,s,m,l,x}.pt` → `yolov8{scale}-{msmid\|mscmg}.pt` の重み変換 |
-| `ultralytics/nn/tasks.py` | `parse_model` に `MSSplit` / `MSFusion` / `CMGFusion` を登録。3ch/4ch 自動ステム適応 |
-| `ultralytics/utils/downloads.py` | `yolov8*-msmid.pt` / `yolov8*-mscmg.pt` を自動取得・変換 |
-| `weights/yolov8m-msmid.pt` | `MSFusion` 版の変換済み重み（4ch, 3ch 自動適応） |
-| `weights/yolov8m-mscmg.pt` | `CMGFusion` 版の変換済み重み（4ch, 3ch 自動適応） |
+| ファイル                                      | 内容                                                                                          |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `ultralytics/nn/modules/multispectral.py`     | `MSSplit`、`MSFusion`（Concat + 1x1 Conv）、`CMGFusion`（差分＋位置ズレ吸収＋動的ゲート融合） |
+| `ultralytics/cfg/models/v8/yolov8-msmid.yaml` | `MSFusion` を用いたデュアルバックボーンモデル定義                                             |
+| `ultralytics/cfg/models/v8/yolov8-mscmg.yaml` | `CMGFusion` を用いたデュアルバックボーンモデル定義                                            |
+| `ultralytics/utils/multispectral.py`          | `yolov8{n,s,m,l,x}.pt` → `yolov8{scale}-{msmid\|mscmg}.pt` の重み変換                         |
+| `ultralytics/nn/tasks.py`                     | `parse_model` に `MSSplit` / `MSFusion` / `CMGFusion` を登録。3ch/4ch 自動ステム適応          |
+| `ultralytics/utils/downloads.py`              | `yolov8*-msmid.pt` / `yolov8*-mscmg.pt` を自動取得・変換                                      |
+| `weights/yolov8m-msmid.pt`                    | `MSFusion` 版の変換済み重み（4ch, 3ch 自動適応）                                              |
+| `weights/yolov8m-mscmg.pt`                    | `CMGFusion` 版の変換済み重み（4ch, 3ch 自動適応）                                             |
 
 ### 他のスケールの重みを作る
 
