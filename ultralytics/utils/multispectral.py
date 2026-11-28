@@ -88,9 +88,9 @@ def convert_yolov8_to_msmid(
         CGFusion,
         CMGFusion,
         MSAttnFusion,
+        MSAttnS1Fusion,
         MSAttnS12Fusion,
         MSAttnS13Fusion,
-        MSAttnS1Fusion,
         MSFusion,
         MSSplit,
     )

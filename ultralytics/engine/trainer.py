@@ -1121,7 +1121,12 @@ class BaseTrainer:
                     g[3][fullname] = param  # muon params
                 elif "bias" in fullname:  # bias (no decay)
                     g[2][fullname] = param
-                elif isinstance(module, bn) or "logit_scale" in fullname or "scale_" in param_name or "temperature" in param_name:  # weight (no decay)
+                elif (
+                    isinstance(module, bn)
+                    or "logit_scale" in fullname
+                    or "scale_" in param_name
+                    or "temperature" in param_name
+                ):  # weight (no decay)
                     # ContrastiveHead, BNContrastiveHead, and MSAttnFusion scales/temperature included here
                     g[1][fullname] = param
                 else:  # weight (with decay)

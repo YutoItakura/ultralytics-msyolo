@@ -20,16 +20,16 @@ Note:
 from __future__ import annotations
 
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
+from torch import nn
 
 __all__ = (
     "CGFusion",
     "CMGFusion",
     "MSAttnFusion",
+    "MSAttnS1Fusion",
     "MSAttnS12Fusion",
     "MSAttnS13Fusion",
-    "MSAttnS1Fusion",
     "MSFusion",
     "MSSplit",
 )
@@ -143,16 +143,16 @@ class CMGFusion(nn.Module):
 
     Designed for agricultural multispectral disease detection (small, dense lesions with subtle inter-band parallax):
     1. **3x3 Depthwise Residual Alignment**: absorbs local sub-pixel/few-pixel registration residuals between the
-       visible stream (G, R) and the NIR/RE stream.
+    visible stream (G, R) and the NIR/RE stream.
     2. **Spectral Differential & Multiplicative Branch**: explicitly computes ``align_b - align_a`` (spectral contrast
-       analogous to NDVI/GNDVI/NDRE) and ``SiLU(align_a) * SiLU(align_b)`` (structural co-activation), then refines
-       them with a lightweight depthwise-separable bottleneck.
+    analogous to NDVI/GNDVI/NDRE) and ``SiLU(align_a) * SiLU(align_b)`` (structural co-activation), then refines them
+    with a lightweight depthwise-separable bottleneck.
     3. **Channel + Spatial Cross-Modal Gate**: dynamically weights visible vs. NIR/RE features per channel (SE gate)
-       and per spatial location (7x7 spatial contrast gate).
+    and per spatial location (7x7 spatial contrast gate).
 
     All residual/gating output projections are zero-initialized so that at step 0 the module computes the exact stream
-    average ``0.5 * f_a + 0.5 * f_b`` (preserving transferred YOLOv8 pretrained head compatibility) while every sub-branch
-    receives non-zero gradients from the very first backward pass.
+    average ``0.5 * f_a + 0.5 * f_b`` (preserving transferred YOLOv8 pretrained head compatibility) while every
+    sub-branch receives non-zero gradients from the very first backward pass.
 
     Examples:
         >>> m = CMGFusion(512, 256)
@@ -251,9 +251,9 @@ class CGFusion(nn.Module):
 
     Combines ONLY two lightweight mechanisms on top of ``MSFusion`` (Concat + 1x1 Conv):
     1. **Local Misalignment Absorption (3x3 Depthwise Residual Conv)**: absorbs inter-lens registration residuals
-       for stream A (G, R) and stream B (NIR / RE) independently.
+    for stream A (G, R) and stream B (NIR / RE) independently.
     2. **Dynamic Channel Gate (SE-style over all 2C concatenated channels)**: dynamically re-weights every channel
-       of both streams based on global average + max pooled context before the 1x1 cross-channel fusion conv.
+    of both streams based on global average + max pooled context before the 1x1 cross-channel fusion conv.
 
     Initialized so that at step 0 ``dw_a = 0``, ``dw_b = 0``, ``gate = 1.0``, and ``conv = [0.5*I | 0.5*I]``, making it
     a strict superset of ``MSFusion`` with zero BatchNorm statistical drift.
@@ -327,11 +327,11 @@ class MSAttnFusion(nn.Module):
 
     Tailored for dense, small plant disease lesions in multispectral drone imagery:
     1. **Multi-Scale Local Misalignment Absorption (3x3 + 5x5 Depthwise Conv)**: corrects both fine (1px) and wider
-       (2-3px) inter-band registration residuals per stream.
+    (2-3px) inter-band registration residuals per stream.
     2. **Bi-Directional Multi-Head Cross-Covariance Attention**: computes full cross-spectral correlation matrices
-       ``Softmax(tau * Q_a @ K_b^T) @ V_b`` and ``Softmax(tau * Q_b @ K_a^T) @ V_a`` across channels in O(HW) complexity.
+    ``Softmax(tau * Q_a @ K_b^T) @ V_b`` and ``Softmax(tau * Q_b @ K_a^T) @ V_a`` across channels in O(HW) complexity.
     3. **Local Leaf-Background Anomaly Contrast**: extracts ``x - AvgPool7x7(x)`` so tiny lesions (~4x5px at P3) stand
-       out invariant to global illumination/shadow variations.
+    out invariant to global illumination/shadow variations.
     4. **1x1 Cross-Stream Fusion Conv**: combines the aligned, cross-attended, and local-contrast features.
 
     Examples:
@@ -505,8 +505,8 @@ class MSAttnS1Fusion(nn.Module):
 class MSAttnS12Fusion(nn.Module):
     """Ablation Variant 2 (Stage 1 + Stage 2): Multi-Scale Alignment + Bi-Directional Cross-Covariance Attention.
 
-    Includes Stage 1 (multi-scale alignment) and Stage 2 (bi-directional multi-head cross-covariance attention)
-    with additive residual scaling (0.05), without Stage 3 (7x7 local background contrast).
+    Includes Stage 1 (multi-scale alignment) and Stage 2 (bi-directional multi-head cross-covariance attention) with
+    additive residual scaling (0.05), without Stage 3 (7x7 local background contrast).
     """
 
     def __init__(self, c1: int, c2: int, num_heads: int = 4):
@@ -596,8 +596,8 @@ class MSAttnS12Fusion(nn.Module):
 class MSAttnS13Fusion(nn.Module):
     """Ablation Variant 3 (Stage 1 + Stage 3): Multi-Scale Alignment + 7x7 Local Leaf-Background Anomaly Contrast.
 
-    Includes Stage 1 (multi-scale alignment) and Stage 3 (7x7 local background subtraction + 3x3 depthwise conv)
-    with additive residual scaling (0.05), without Stage 2 (cross-covariance attention).
+    Includes Stage 1 (multi-scale alignment) and Stage 3 (7x7 local background subtraction + 3x3 depthwise conv) with
+    additive residual scaling (0.05), without Stage 2 (cross-covariance attention).
     """
 
     def __init__(self, c1: int, c2: int, num_heads: int = 4):
