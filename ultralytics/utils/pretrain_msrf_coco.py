@@ -214,7 +214,7 @@ def pretrain_one_model(
     model.add_callback("on_train_start", on_train_start)
     model.add_callback("on_train_epoch_start", on_train_epoch_start)
 
-    run_project = work_dir / "runs_coco_pretrain"
+    run_project = work_dir.resolve() / "runs_coco_pretrain"
     model.train(
         data=str(data_yaml),
         epochs=epochs,
@@ -239,8 +239,9 @@ def pretrain_one_model(
         val=True,
     )
 
-    best_pt = run_project / model_name / "weights" / "best.pt"
-    last_pt = run_project / model_name / "weights" / "last.pt"
+    save_dir = Path(model.trainer.save_dir) if getattr(model, "trainer", None) is not None else (run_project / model_name)
+    best_pt = save_dir / "weights" / "best.pt"
+    last_pt = save_dir / "weights" / "last.pt"
     trained_pt = best_pt if best_pt.exists() else last_pt
 
     out_4ch_pt = out_dir / f"{model_name}-coco.pt"
