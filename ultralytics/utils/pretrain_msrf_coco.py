@@ -57,7 +57,7 @@ def prepare_coco_val5k(work_dir: Path, n_val: int = 500) -> Path:
         _download_and_extract(COCO_LABELS_URL, coco_root / "coco2017labels.zip", coco_root)
 
     img_dir = coco_root / "coco" / "images" / "val2017"
-    if not img_dir.exists():
+    if not img_dir.exists() or len(list(img_dir.glob("*.jpg"))) < 1000:
         img_dir.parent.mkdir(parents=True, exist_ok=True)
         _download_and_extract(COCO_VAL_IMAGES_URL, coco_root / "val2017.zip", img_dir.parent)
 
