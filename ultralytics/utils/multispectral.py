@@ -33,7 +33,7 @@ from ultralytics.utils import LOGGER
 MSMID_REPO = "YutoItakura/ultralytics-msyolo"  # GitHub repo hosting pre-converted weights in weights/
 MSMID_BRANCH = "main"
 MSMID_NAME_RE = re.compile(
-    r"yolov8([nslmx])-(msmid|mscmg|mscg|msattn|msattn1|msattn1-p3|msattn1-p34|msattn12|msattn13|msrf-ca|msrf-ca-p3|msrf-ca-p34)\.pt"
+    r"yolov8([nslmx])-(msmid|mscmg|mscg|msattn|msattn1|msattn1-p3|msattn1-p34|msattn12|msattn13|msrf-ca|msrf-ca-p3|msrf-ca-p34|msrf-prog|msrf-prog-p3|msrf-prog-p34)\.pt"
 )
 
 N_BACKBONE = 10  # YOLOv8 backbone layers 0-9
@@ -41,13 +41,21 @@ OFFSET_A, OFFSET_B, OFFSET_HEAD = 2, 13, 16  # layer index offsets in yolov8-msm
 RGB = {"R": 0, "G": 1, "B": 2}  # channel order of official YOLOv8 stem weights (trained on RGB)
 
 
-def _map_key(k: str) -> list[str]:
-    """Map a yolov8.yaml state_dict key to its destination key(s) in yolov8-msmid.yaml."""
+def _map_key(k: str, progressive: bool = False) -> list[str]:
+    """Map a yolov8.yaml state_dict key to its destination key(s) in a dual-stream multispectral YAML."""
     parts = k.split(".")
     if parts[0] != "model" or not parts[1].isdigit():
         return []
     i = int(parts[1])
     rest = ".".join(parts[2:])
+    if progressive:
+        if i <= 4:
+            return [f"model.{i + 2}.{rest}", f"model.{i + 8}.{rest}"]
+        if i <= 6:
+            return [f"model.{i + 11}.{rest}", f"model.{i + 13}.{rest}"]
+        if i < N_BACKBONE:
+            return [f"model.{i + 16}.{rest}", f"model.{i + 19}.{rest}"]
+        return [f"model.{i + 20}.{rest}"]
     if i < N_BACKBONE:
         return [f"model.{i + OFFSET_A}.{rest}", f"model.{i + OFFSET_B}.{rest}"]
     return [f"model.{i + OFFSET_HEAD}.{rest}"]
@@ -92,6 +100,7 @@ def convert_yolov8_to_msmid(
         MSAttnS13Fusion,
         MSAttnS1Fusion,
         MSFusion,
+        MSInject,
         MSRFCAFusion,
         MSSplit,
     )
@@ -107,13 +116,14 @@ def convert_yolov8_to_msmid(
     csd = src_model.float().state_dict()
     sd = model.state_dict()
 
-    # Stream split channel counts
+    # Stream split channel counts and layout detection (interleaved progressive vs standard)
     splits = [m for m in model.model if isinstance(m, MSSplit)]
     n_a, n_b = splits[0].c2, splits[1].c2
+    is_progressive = any(isinstance(m, MSInject) for m in model.model)
 
     loaded, skipped = set(), []
     for k, v in csd.items():
-        for k2 in _map_key(k):
+        for k2 in _map_key(k, progressive=is_progressive):
             if k2 not in sd:
                 skipped.append(k2)
                 continue
@@ -136,6 +146,7 @@ def convert_yolov8_to_msmid(
         MSAttnS1Fusion,
         MSAttnS12Fusion,
         MSAttnS13Fusion,
+        MSInject,
         MSRFCAFusion,
     )
     fusion_keys = {
@@ -292,6 +303,39 @@ def convert_yolov8_to_msrf_ca_p34(
 ) -> Path:
     """Convert an official YOLOv8 checkpoint into a P3+P4 MSRF + CA checkpoint (``yolov8{scale}-msrf-ca-p34.pt``)."""
     return convert_yolov8_to_msmid(src=src, dst=dst, ch=ch, cfg=cfg, variant="msrf-ca-p34", verbose=verbose)
+
+
+def convert_yolov8_to_msrf_prog(
+    src: str | Path = "yolov8m.pt",
+    dst: str | Path | None = None,
+    ch: int = 4,
+    cfg: str | None = None,
+    verbose: bool = True,
+) -> Path:
+    """Convert an official YOLOv8 checkpoint into a Progressive MSRF checkpoint (``yolov8{scale}-msrf-prog.pt``)."""
+    return convert_yolov8_to_msmid(src=src, dst=dst, ch=ch, cfg=cfg, variant="msrf-prog", verbose=verbose)
+
+
+def convert_yolov8_to_msrf_prog_p3(
+    src: str | Path = "yolov8m.pt",
+    dst: str | Path | None = None,
+    ch: int = 4,
+    cfg: str | None = None,
+    verbose: bool = True,
+) -> Path:
+    """Convert an official YOLOv8 checkpoint into a P3-only Progressive MSRF checkpoint (``yolov8{scale}-msrf-prog-p3.pt``)."""
+    return convert_yolov8_to_msmid(src=src, dst=dst, ch=ch, cfg=cfg, variant="msrf-prog-p3", verbose=verbose)
+
+
+def convert_yolov8_to_msrf_prog_p34(
+    src: str | Path = "yolov8m.pt",
+    dst: str | Path | None = None,
+    ch: int = 4,
+    cfg: str | None = None,
+    verbose: bool = True,
+) -> Path:
+    """Convert an official YOLOv8 checkpoint into a P3+P4 Progressive MSRF checkpoint (``yolov8{scale}-msrf-prog-p34.pt``)."""
+    return convert_yolov8_to_msmid(src=src, dst=dst, ch=ch, cfg=cfg, variant="msrf-prog-p34", verbose=verbose)
 
 
 def get_msmid_weights(name: str, file: str | Path) -> str:

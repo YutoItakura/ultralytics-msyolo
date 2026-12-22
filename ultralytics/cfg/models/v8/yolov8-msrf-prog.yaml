@@ -1,0 +1,89 @@
+# Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
+
+# YOLOv8 Multispectral Progressive MSRF (MSRF at P3/P4/P5 + bidirectional residual injection at P3->P4 and P4->P5)
+#
+# Shallow stages (P1-P3) extract modality-specific features independently; from P3 onward, fused MSRF features are
+# injected back into both streams via zero-initialized scale-preserving residual connections (MSInject) so that P4/P5
+# learn cross-modal semantic context without losing modality specialization.
+#
+# Usage:
+#   model = YOLO("yolov8m-msrf-prog.yaml")
+#   model = YOLO("yolov8m-msrf-prog.pt")
+
+# Parameters
+nc: 80 # number of classes
+scales: # model compound scaling constants
+  # [depth, width, max_channels]
+  n: [0.33, 0.25, 1024]
+  s: [0.33, 0.50, 1024]
+  m: [0.67, 0.75, 768]
+  l: [1.00, 1.00, 512]
+  x: [1.00, 1.25, 512]
+
+# Stage-interleaved Progressive Dual-Stream YOLOv8 backbone
+backbone:
+  # [from, repeats, module, args]
+  - [-1, 1, nn.Identity, []] # 0 input passthrough
+
+  # ---- P1-P3 Stream A: visible (G, R) ----
+  - [0, 1, MSSplit, [0]] # 1 select (G, R)
+  - [-1, 1, Conv, [64, 3, 2]] # 2-P1/2 a
+  - [-1, 1, Conv, [128, 3, 2]] # 3-P2/4 a
+  - [-1, 3, C2f, [128, True]] # 4
+  - [-1, 1, Conv, [256, 3, 2]] # 5-P3/8 a
+  - [-1, 6, C2f, [256, True]] # 6  P3a
+
+  # ---- P1-P3 Stream B: remaining bands (NIR / RE / NIR+RE) ----
+  - [0, 1, MSSplit, [1]] # 7 select (NIR, RE, ...)
+  - [-1, 1, Conv, [64, 3, 2]] # 8-P1/2 b
+  - [-1, 1, Conv, [128, 3, 2]] # 9-P2/4 b
+  - [-1, 3, C2f, [128, True]] # 10
+  - [-1, 1, Conv, [256, 3, 2]] # 11-P3/8 b
+  - [-1, 6, C2f, [256, True]] # 12 P3b
+
+  # ---- P3 Fusion (MSRF) + Progressive Bidirectional Residual Injection ----
+  - [[6, 12], 1, MSAttnS1Fusion, []] # 13 P3 fused (to neck & feedback)
+  - [[6, 13], 1, MSInject, []] # 14 P3a' = P3a + tanh(gamma_a) * (F_P3 - P3a)
+  - [[12, 13], 1, MSInject, []] # 15 P3b' = P3b + tanh(gamma_b) * (F_P3 - P3b)
+
+  # ---- P4 Stage ----
+  - [14, 1, Conv, [512, 3, 2]] # 16-P4/16 a
+  - [-1, 6, C2f, [512, True]] # 17 P4a
+  - [15, 1, Conv, [512, 3, 2]] # 18-P4/16 b
+  - [-1, 6, C2f, [512, True]] # 19 P4b
+
+  # ---- P4 Fusion (MSRF) + Progressive Bidirectional Residual Injection ----
+  - [[17, 19], 1, MSAttnS1Fusion, []] # 20 P4 fused (to neck & feedback)
+  - [[17, 20], 1, MSInject, []] # 21 P4a' = P4a + tanh(gamma_a) * (F_P4 - P4a)
+  - [[19, 20], 1, MSInject, []] # 22 P4b' = P4b + tanh(gamma_b) * (F_P4 - P4b)
+
+  # ---- P5 Stage ----
+  - [21, 1, Conv, [1024, 3, 2]] # 23-P5/32 a
+  - [-1, 3, C2f, [1024, True]] # 24
+  - [-1, 1, SPPF, [1024, 5, 3, False, True]] # 25 P5a
+  - [22, 1, Conv, [1024, 3, 2]] # 26-P5/32 b
+  - [-1, 3, C2f, [1024, True]] # 27
+  - [-1, 1, SPPF, [1024, 5, 3, False, True]] # 28 P5b
+
+  # ---- P5 Fusion (MSRF) ----
+  - [[25, 28], 1, MSAttnS1Fusion, []] # 29 P5 fused
+
+# YOLOv8 head (identical to yolov8.yaml, indices shifted by +20)
+head:
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]] # 30
+  - [[-1, 20], 1, Concat, [1]] # 31 cat fused P4
+  - [-1, 3, C2f, [512]] # 32
+
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]] # 33
+  - [[-1, 13], 1, Concat, [1]] # 34 cat fused P3
+  - [-1, 3, C2f, [256]] # 35 (P3/8-small)
+
+  - [-1, 1, Conv, [256, 3, 2]] # 36
+  - [[-1, 32], 1, Concat, [1]] # 37 cat head P4
+  - [-1, 3, C2f, [512]] # 38 (P4/16-medium)
+
+  - [-1, 1, Conv, [512, 3, 2]] # 39
+  - [[-1, 29], 1, Concat, [1]] # 40 cat fused P5
+  - [-1, 3, C2f, [1024]] # 41 (P5/32-large)
+
+  - [[35, 38, 41], 1, Detect, [nc]] # 42 Detect(P3, P4, P5)

@@ -32,6 +32,7 @@ __all__ = (
     "MSAttnS13Fusion",
     "MSAttnS1Fusion",
     "MSFusion",
+    "MSInject",
     "MSRFCAFusion",
     "MSSplit",
 )
@@ -776,3 +777,43 @@ class MSRFCAFusion(nn.Module):
         ab_align = torch.cat([align_a, align_b], dim=1)
         ab_base = torch.cat([f_a, f_b], dim=1) + self.scale_align * ab_align
         return self.ca(self.conv(ab_base))
+
+
+class MSInject(nn.Module):
+    """Progressive Cross-Modal Residual Injection (MSInject).
+
+    Injects a fused multispectral feature map ``f_fused`` back into an individual stream ``f_stream`` using a
+    scale-preserving, bounded per-channel affine residual::
+
+        y = f_stream + tanh(gamma) * (f_fused - f_stream)
+
+    ``gamma`` is zero-initialized so that at training step 0 the module is an exact identity (preserving COCO
+    pretrained downstream backbone layers) while receiving non-zero gradients from the very first backward pass.
+
+    Args:
+        c1 (int): Sum of input channels (``2 * c2``, from ``[f_stream, f_fused]``).
+        c2 (int): Stream/output channels.
+
+    Examples:
+        >>> m = MSInject(384, 192)
+        >>> s, f = torch.randn(1, 192, 80, 80), torch.randn(1, 192, 80, 80)
+        >>> torch.allclose(m([s, f]), s)
+        True
+    """
+
+    def __init__(self, c1: int, c2: int):
+        """Initialize MSInject with zero per-channel mixing weights."""
+        super().__init__()
+        if c1 != 2 * c2:
+            raise ValueError(f"MSInject expects two equal-width tensors (c1 == 2 * c2), got c1={c1}, c2={c2}")
+        self.gamma = nn.Parameter(torch.zeros(1, c2, 1, 1))
+
+    @torch.no_grad()
+    def reset_identity(self):
+        """Reset mixing weights to zero (exact identity)."""
+        self.gamma.zero_()
+
+    def forward(self, x: list[torch.Tensor]) -> torch.Tensor:
+        """Mix fused features into the stream feature map via bounded per-channel affine residual."""
+        f_stream, f_fused = x[0], x[1]
+        return f_stream + torch.tanh(self.gamma) * (f_fused - f_stream)

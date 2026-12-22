@@ -33,6 +33,9 @@ TARGET_MODELS = {
     "yolov8m-msrf-ca": [23, 24, 25],
     "yolov8m-msrf-ca-p3": [23],
     "yolov8m-msrf-ca-p34": [23, 24],
+    "yolov8m-msrf-prog": [13, 20, 29],
+    "yolov8m-msrf-prog-p3": [13],
+    "yolov8m-msrf-prog-p34": [13, 20],
 }
 
 COCO_LABELS_URL = "https://github.com/ultralytics/assets/releases/download/v0.0.0/coco2017labels.zip"
@@ -181,6 +184,81 @@ def transplant_dwconv_to_4ch(
     )
 
 
+def transplant_msattn1_to_prog(
+    src_msattn1_pt: Path | str,
+    base_prog_pt: Path | str,
+    out_prog_pt: Path | str,
+    index_pairs: list[tuple[int, int]],
+    reset_scale_align: bool = True,
+) -> Path:
+    """Copy COCO-pretrained DWConv + GroupNorm weights from an ``msattn1*`` checkpoint into a
+    ``msrf-prog*`` checkpoint while keeping ``MSInject.gamma = 0``, ``1x1 conv = [0.5*I|0.5*I]``,
+    and all 4ch backbone/neck/head weights untouched.
+
+    Args:
+        src_msattn1_pt: Source ``yolov8m-msattn1*-coco.pt`` checkpoint.
+        base_prog_pt: Base ``yolov8m-msrf-prog*.pt`` checkpoint (downloaded/resolved if needed).
+        out_prog_pt: Destination path for the transplanted checkpoint.
+        index_pairs: List of ``(src_layer_idx, dst_layer_idx)`` pairs, e.g. ``[(23, 13), (24, 20), (25, 29)]``.
+        reset_scale_align: Keep ``scale_align`` at ``0.05`` (True) or copy from source (False).
+    """
+    from ultralytics.nn.modules import MSInject
+
+    src_ckpt = torch.load(src_msattn1_pt, map_location="cpu", weights_only=False)
+    dst_ckpt = torch.load(base_prog_pt, map_location="cpu", weights_only=False)
+
+    src_model = (src_ckpt.get("ema") or src_ckpt["model"]).float()
+    dst_model = deepcopy(dst_ckpt["model"]).float()
+
+    copied = 0
+    max_delta = 0.0
+    for src_idx, dst_idx in index_pairs:
+        src_layer = src_model.model[src_idx]
+        dst_layer = dst_model.model[dst_idx]
+        assert isinstance(src_layer, MSAttnS1Fusion) and isinstance(dst_layer, MSAttnS1Fusion), (
+            f"Layer mismatch {src_idx}->{dst_idx}: {type(src_layer)} vs {type(dst_layer)}"
+        )
+        src_sd, dst_sd = src_layer.state_dict(), dst_layer.state_dict()
+        for k in (
+            "dw3_a.weight",
+            "dw5_a.weight",
+            "dw3_b.weight",
+            "dw5_b.weight",
+            "norm_a.weight",
+            "norm_a.bias",
+            "norm_b.weight",
+            "norm_b.bias",
+        ):
+            delta = (src_sd[k] - dst_sd[k]).abs().max().item()
+            max_delta = max(max_delta, delta)
+            dst_sd[k].copy_(src_sd[k])
+            copied += 1
+        if reset_scale_align:
+            dst_sd["scale_align"].fill_(0.05)
+        else:
+            dst_sd["scale_align"].copy_(src_sd["scale_align"])
+            copied += 1
+
+    for m in dst_model.model:
+        if isinstance(m, MSInject):
+            m.reset_identity()
+
+    out_ckpt = deepcopy(dst_ckpt)
+    out_ckpt["model"] = dst_model.half()
+    out_ckpt["ema"] = None
+    out_ckpt["optimizer"] = None
+    out_ckpt["epoch"] = -1
+    out_path = Path(out_prog_pt)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(out_ckpt, out_path)
+    print(
+        f"[Transplant msattn1->prog OK] {out_path}: copied {copied} DWConv/GN tensors "
+        f"(max delta = {max_delta:.4f}, MSInject.gamma = 0.0)",
+        flush=True,
+    )
+    return out_path
+
+
 def pretrain_one_model(
     model_name: str,
     fusion_indices: list[int],
@@ -285,7 +363,42 @@ def main():
     parser.add_argument("--work-dir", type=Path, default=Path("./coco_pretrain_work"))
     parser.add_argument("--out-dir", type=Path, default=Path("./coco_pretrained_weights"))
     parser.add_argument("--weights-dir", type=Path, default=None)
+    parser.add_argument(
+        "--transplant-to-prog",
+        type=Path,
+        default=None,
+        help="Directory containing yolov8m-msattn1*-coco.pt; transplants their DWConv weights into yolov8m-msrf-prog*-coco.pt.",
+    )
     args = parser.parse_args()
+
+    if args.transplant_to_prog is not None:
+        from ultralytics.utils.downloads import attempt_download_asset
+
+        src_dir = args.transplant_to_prog
+        out_dir = args.out_dir if args.out_dir != Path("./coco_pretrained_weights") else src_dir
+        mapping = [
+            ("yolov8m-msattn1-coco.pt", "yolov8m-msrf-prog.pt", "yolov8m-msrf-prog-coco.pt", [(23, 13), (24, 20), (25, 29)]),
+            ("yolov8m-msattn1-p3-coco.pt", "yolov8m-msrf-prog-p3.pt", "yolov8m-msrf-prog-p3-coco.pt", [(23, 13)]),
+            ("yolov8m-msattn1-p34-coco.pt", "yolov8m-msrf-prog-p34.pt", "yolov8m-msrf-prog-p34-coco.pt", [(23, 13), (24, 20)]),
+        ]
+        for src_name, base_name, out_name, pairs in mapping:
+            src_pt = src_dir / src_name
+            if not src_pt.exists():
+                print(f"[Skip] Not found: {src_pt}", flush=True)
+                continue
+            base_pt = (
+                (args.weights_dir / base_name)
+                if args.weights_dir and (args.weights_dir / base_name).exists()
+                else Path(attempt_download_asset(base_name))
+            )
+            transplant_msattn1_to_prog(
+                src_msattn1_pt=src_pt,
+                base_prog_pt=base_pt,
+                out_prog_pt=out_dir / out_name,
+                index_pairs=pairs,
+                reset_scale_align=not args.train_scale_align,
+            )
+        return
 
     data_yaml = prepare_coco_val5k(args.work_dir) if args.data == "coco_val5k" else Path(args.data)
 

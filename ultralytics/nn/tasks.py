@@ -66,6 +66,7 @@ from ultralytics.nn.modules import (
     MSAttnS13Fusion,
     MSAttnS1Fusion,
     MSFusion,
+    MSInject,
     MSRFCAFusion,
     MSSplit,
     Pose,
@@ -2157,6 +2158,7 @@ def parse_model(d, ch, verbose=True):
                 MSAttnS1Fusion,
                 MSAttnS12Fusion,
                 MSAttnS13Fusion,
+                MSInject,
                 MSRFCAFusion,
             }
         ):  # multispectral middle fusion

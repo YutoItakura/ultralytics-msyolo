@@ -104,6 +104,7 @@ from .multispectral import (
     MSAttnS13Fusion,
     MSAttnS1Fusion,
     MSFusion,
+    MSInject,
     MSRFCAFusion,
     MSSplit,
 )
@@ -187,6 +188,7 @@ __all__ = (
     "MSAttnS1Fusion",
     "MSDeformAttn",
     "MSFusion",
+    "MSInject",
     "MSRFCAFusion",
     "MSSplit",
     "MaxSigmoidAttnBlock",
