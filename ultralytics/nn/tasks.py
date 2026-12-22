@@ -48,6 +48,7 @@ from ultralytics.nn.modules import (
     Conv,
     Conv2,
     ConvTranspose,
+    CoordAtt,
     Depth,
     Detect,
     DWConv,
@@ -65,6 +66,7 @@ from ultralytics.nn.modules import (
     MSAttnS13Fusion,
     MSAttnS1Fusion,
     MSFusion,
+    MSRFCAFusion,
     MSSplit,
     Pose,
     Pose26,
@@ -2147,7 +2149,16 @@ def parse_model(d, ch, verbose=True):
             args = [c1, *args]
             c2 = MSSplit(*args).c2
         elif m in frozenset(
-            {MSFusion, CMGFusion, CGFusion, MSAttnFusion, MSAttnS1Fusion, MSAttnS12Fusion, MSAttnS13Fusion}
+            {
+                MSFusion,
+                CMGFusion,
+                CGFusion,
+                MSAttnFusion,
+                MSAttnS1Fusion,
+                MSAttnS12Fusion,
+                MSAttnS13Fusion,
+                MSRFCAFusion,
+            }
         ):  # multispectral middle fusion
             c1 = sum(ch[x] for x in f)
             c2 = ch[f[0]]

@@ -22,12 +22,17 @@ import zipfile
 import torch
 import torch.nn as nn
 from ultralytics import YOLO
-from ultralytics.nn.modules import MSAttnS1Fusion
+from ultralytics.nn.modules import MSAttnS1Fusion, MSRFCAFusion
+
+FUSION_TYPES = (MSAttnS1Fusion, MSRFCAFusion)
 
 TARGET_MODELS = {
     "yolov8m-msattn1": [23, 24, 25],
     "yolov8m-msattn1-p3": [23],
     "yolov8m-msattn1-p34": [23, 24],
+    "yolov8m-msrf-ca": [23, 24, 25],
+    "yolov8m-msrf-ca-p3": [23],
+    "yolov8m-msrf-ca-p34": [23, 24],
 }
 
 COCO_LABELS_URL = "https://github.com/ultralytics/assets/releases/download/v0.0.0/coco2017labels.zip"
@@ -86,13 +91,13 @@ def prepare_coco_val5k(work_dir: Path, n_val: int = 500) -> Path:
 
 
 def freeze_non_dwconv_params(trainer, fusion_indices: list[int], train_scale_align: bool = False):
-    """Ensure ONLY DWConv + GroupNorm (and optionally scale_align) inside MSAttnS1Fusion are trainable.
-    Also freeze 1x1 conv inside MSAttnS1Fusion and put all frozen BatchNorm2d layers in eval mode.
+    """Ensure ONLY DWConv + GroupNorm (+ Coordinate Attention for MSRFCAFusion, and optionally scale_align)
+    inside target fusion layers are trainable. Freeze 1x1 conv and put all frozen BatchNorm2d layers in eval mode.
     """
     model = trainer.model.module if hasattr(trainer.model, "module") else trainer.model
     trainable_names = []
     for idx, layer in enumerate(model.model):
-        is_target_fusion = idx in fusion_indices and isinstance(layer, MSAttnS1Fusion)
+        is_target_fusion = idx in fusion_indices and isinstance(layer, FUSION_TYPES)
         if not is_target_fusion:
             for p in layer.parameters():
                 p.requires_grad = False
@@ -118,8 +123,8 @@ def transplant_dwconv_to_4ch(
     fusion_indices: list[int],
     reset_scale_align: bool = True,
 ):
-    """Copy ONLY the COCO-trained DWConv/GroupNorm (and optionally scale_align) weights from
-    trained_3ch_pt into a clean copy of the original 4ch checkpoint, preserving 100% of
+    """Copy ONLY the COCO-trained DWConv/GroupNorm (and Coordinate Attention for MSRFCAFusion, plus optionally
+    scale_align) weights from trained_3ch_pt into a clean copy of the original 4ch checkpoint, preserving 100% of
     backbone/neck/head weights, BatchNorm stats, 4ch stem weights, and 1x1 conv [0.5*I|0.5*I].
     """
     orig_ckpt = torch.load(orig_4ch_pt, map_location="cpu", weights_only=False)
@@ -133,12 +138,12 @@ def transplant_dwconv_to_4ch(
     for idx in fusion_indices:
         dst_layer = dst_model.model[idx]
         src_layer = src_model.model[idx]
-        assert isinstance(dst_layer, MSAttnS1Fusion) and isinstance(src_layer, MSAttnS1Fusion), (
+        assert isinstance(dst_layer, FUSION_TYPES) and type(dst_layer) is type(src_layer), (
             f"Layer {idx} mismatch: {type(dst_layer)} vs {type(src_layer)}"
         )
         dst_sd = dst_layer.state_dict()
         src_sd = src_layer.state_dict()
-        for k in (
+        keys_to_copy = [
             "dw3_a.weight",
             "dw5_a.weight",
             "dw3_b.weight",
@@ -147,9 +152,13 @@ def transplant_dwconv_to_4ch(
             "norm_a.bias",
             "norm_b.weight",
             "norm_b.bias",
-        ):
-            delta = (src_sd[k] - dst_sd[k]).abs().max().item()
-            max_delta = max(max_delta, delta)
+        ]
+        if isinstance(dst_layer, MSRFCAFusion):
+            keys_to_copy.extend(k for k in dst_sd if k.startswith("ca."))
+        for k in keys_to_copy:
+            if dst_sd[k].is_floating_point():
+                delta = (src_sd[k] - dst_sd[k]).abs().max().item()
+                max_delta = max(max_delta, delta)
             dst_sd[k].copy_(src_sd[k])
             copied_keys.append(f"model.{idx}.{k}")
         if not reset_scale_align:
@@ -166,7 +175,7 @@ def transplant_dwconv_to_4ch(
     out_4ch_pt.parent.mkdir(parents=True, exist_ok=True)
     torch.save(out_ckpt, out_4ch_pt)
     print(
-        f"[Transplant OK] {out_4ch_pt}: copied {len(copied_keys)} DWConv/GN tensors "
+        f"[Transplant OK] {out_4ch_pt}: copied {len(copied_keys)} fusion tensors "
         f"(max weight delta from init = {max_delta:.4f}, 1x1 conv & 4ch backbone untouched)",
         flush=True,
     )

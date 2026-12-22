@@ -98,11 +98,13 @@ from .head import (
 from .multispectral import (
     CGFusion,
     CMGFusion,
+    CoordAtt,
     MSAttnFusion,
     MSAttnS12Fusion,
     MSAttnS13Fusion,
     MSAttnS1Fusion,
     MSFusion,
+    MSRFCAFusion,
     MSSplit,
 )
 from .transformer import (
@@ -161,6 +163,7 @@ __all__ = (
     "Conv",
     "Conv2",
     "ConvTranspose",
+    "CoordAtt",
     "DWConv",
     "DWConvTranspose2d",
     "DeformableTransformerDecoder",
@@ -184,6 +187,7 @@ __all__ = (
     "MSAttnS1Fusion",
     "MSDeformAttn",
     "MSFusion",
+    "MSRFCAFusion",
     "MSSplit",
     "MaxSigmoidAttnBlock",
     "Pose",

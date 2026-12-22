@@ -26,11 +26,13 @@ import torch.nn.functional as F
 __all__ = (
     "CGFusion",
     "CMGFusion",
+    "CoordAtt",
     "MSAttnFusion",
     "MSAttnS12Fusion",
     "MSAttnS13Fusion",
     "MSAttnS1Fusion",
     "MSFusion",
+    "MSRFCAFusion",
     "MSSplit",
 )
 
@@ -660,3 +662,117 @@ class MSAttnS13Fusion(nn.Module):
 
         ab_total = ab_base + self.scale_contrast * ab_contrast
         return self.conv(ab_total)
+
+
+class CoordAtt(nn.Module):
+    """Coordinate Attention (Hou et al., CVPR 2021).
+
+    Factorizes channel attention into two 1D feature-encoding processes along the vertical (H) and horizontal (W)
+    directions so that long-range spatial dependencies and precise positional information are preserved.
+
+    Args:
+        c (int): Number of input/output channels.
+        reduction (int): Channel reduction ratio for the shared 1x1 bottleneck (minimum width 8).
+
+    Examples:
+        >>> m = CoordAtt(192)
+        >>> x = torch.randn(1, 192, 80, 80)
+        >>> m(x).shape
+        torch.Size([1, 192, 80, 80])
+    """
+
+    def __init__(self, c: int, reduction: int = 32):
+        """Initialize Coordinate Attention."""
+        super().__init__()
+        mip = max(8, c // reduction)
+        self.conv1 = nn.Conv2d(c, mip, kernel_size=1, stride=1, padding=0)
+        self.bn1 = nn.BatchNorm2d(mip)
+        self.act = nn.Hardswish(inplace=True)
+        self.conv_h = nn.Conv2d(mip, c, kernel_size=1, stride=1, padding=0)
+        self.conv_w = nn.Conv2d(mip, c, kernel_size=1, stride=1, padding=0)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply multiplicative Coordinate Attention along H and W axes."""
+        _, _, h, w = x.size()
+        x_h = x.mean(dim=3, keepdim=True)  # (B, C, H, 1)
+        x_w = x.mean(dim=2, keepdim=True).permute(0, 1, 3, 2)  # (B, C, W, 1)
+
+        y = torch.cat([x_h, x_w], dim=2)  # (B, C, H + W, 1)
+        y = self.act(self.bn1(self.conv1(y)))  # (B, mip, H + W, 1)
+
+        y_h, y_w = torch.split(y, [h, w], dim=2)
+        y_w = y_w.permute(0, 1, 3, 2)  # (B, mip, 1, W)
+
+        a_h = self.conv_h(y_h).sigmoid()  # (B, C, H, 1)
+        a_w = self.conv_w(y_w).sigmoid()  # (B, C, 1, W)
+        return x * a_h * a_w
+
+
+class MSRFCAFusion(nn.Module):
+    """MSRF + Coordinate Attention (MSRFCAFusion) for multispectral middle fusion.
+
+    Combines Multi-Scale Residual Fusion (MSRF: parallel 3x3 + 5x5 depthwise residual alignment per stream + GroupNorm
+    + SiLU + learnable residual scale 0.05 + 1x1 cross-stream fusion conv) with standard multiplicative Coordinate
+    Attention (Hou et al., CVPR 2021) applied to the fused C-channel feature map.
+
+    Args:
+        c1 (int): Total input channels (sum of both streams, expected ``2 * c2``).
+        c2 (int): Output channels (single-stream width).
+        num_heads (int): Number of groups for per-stream GroupNorm in MSRF.
+        reduction (int): Channel reduction ratio for Coordinate Attention (default 32, min width 8).
+
+    Examples:
+        >>> m = MSRFCAFusion(384, 192)
+        >>> a, b = torch.randn(1, 192, 80, 80), torch.randn(1, 192, 80, 80)
+        >>> m([a, b]).shape
+        torch.Size([1, 192, 80, 80])
+    """
+
+    def __init__(self, c1: int, c2: int, num_heads: int = 4, reduction: int = 32):
+        """Initialize MSRFCAFusion."""
+        super().__init__()
+        if c1 != 2 * c2:
+            raise ValueError(f"MSRFCAFusion expects two equal-width streams (c1 == 2 * c2), got c1={c1}, c2={c2}")
+        while c2 % num_heads != 0 and num_heads > 1:
+            num_heads //= 2
+        self.c2 = c2
+        self.num_heads = num_heads
+
+        # Stage 1 (MSRF): Multi-scale local misalignment absorption (3x3 + 5x5 depthwise conv per stream)
+        self.dw3_a = nn.Conv2d(c2, c2, 3, 1, 1, groups=c2, bias=False)
+        self.dw5_a = nn.Conv2d(c2, c2, 5, 1, 2, groups=c2, bias=False)
+        self.dw3_b = nn.Conv2d(c2, c2, 3, 1, 1, groups=c2, bias=False)
+        self.dw5_b = nn.Conv2d(c2, c2, 5, 1, 2, groups=c2, bias=False)
+        self.norm_a = nn.GroupNorm(num_heads, c2)
+        self.norm_b = nn.GroupNorm(num_heads, c2)
+        self.scale_align = nn.Parameter(torch.full((1, c1, 1, 1), 0.05))
+
+        # 1x1 cross-channel fusion convolution
+        self.conv = nn.Conv2d(c1, c2, 1, 1, 0, bias=True)
+
+        # Post-fusion Coordinate Attention on the fused C-channel feature map
+        self.ca = CoordAtt(c2, reduction=reduction)
+        self.reset_identity()
+
+    @torch.no_grad()
+    def reset_identity(self):
+        """Initialize the 1x1 fusion conv to [0.5*I | 0.5*I] and residual scale to 0.05."""
+        self.scale_align.fill_(0.05)
+        c2, c1 = self.conv.out_channels, self.conv.in_channels
+        k = c1 // c2
+        w = torch.zeros(c2, c1, 1, 1)
+        eye = torch.eye(c2) / k
+        for s in range(k):
+            w[:, s * c2 : (s + 1) * c2, 0, 0] = eye
+        self.conv.weight.copy_(w)
+        if self.conv.bias is not None:
+            self.conv.bias.zero_()
+
+    def forward(self, x: list[torch.Tensor]) -> torch.Tensor:
+        """Align streams with MSRF, fuse with 1x1 conv, and refine with Coordinate Attention."""
+        f_a, f_b = x[0], x[1]
+        align_a = F.silu(self.norm_a(self.dw3_a(f_a) + self.dw5_a(f_a)))
+        align_b = F.silu(self.norm_b(self.dw3_b(f_b) + self.dw5_b(f_b)))
+        ab_align = torch.cat([align_a, align_b], dim=1)
+        ab_base = torch.cat([f_a, f_b], dim=1) + self.scale_align * ab_align
+        return self.ca(self.conv(ab_base))

@@ -33,7 +33,7 @@ from ultralytics.utils import LOGGER
 MSMID_REPO = "YutoItakura/ultralytics-msyolo"  # GitHub repo hosting pre-converted weights in weights/
 MSMID_BRANCH = "main"
 MSMID_NAME_RE = re.compile(
-    r"yolov8([nslmx])-(msmid|mscmg|mscg|msattn|msattn1|msattn1-p3|msattn1-p34|msattn12|msattn13)\.pt"
+    r"yolov8([nslmx])-(msmid|mscmg|mscg|msattn|msattn1|msattn1-p3|msattn1-p34|msattn12|msattn13|msrf-ca|msrf-ca-p3|msrf-ca-p34)\.pt"
 )
 
 N_BACKBONE = 10  # YOLOv8 backbone layers 0-9
@@ -92,6 +92,7 @@ def convert_yolov8_to_msmid(
         MSAttnS13Fusion,
         MSAttnS1Fusion,
         MSFusion,
+        MSRFCAFusion,
         MSSplit,
     )
     from ultralytics.nn.tasks import DetectionModel, load_checkpoint
@@ -135,6 +136,7 @@ def convert_yolov8_to_msmid(
         MSAttnS1Fusion,
         MSAttnS12Fusion,
         MSAttnS13Fusion,
+        MSRFCAFusion,
     )
     fusion_keys = {
         f"model.{m.i}.{n}" for m in model.model if isinstance(m, fusion_types) for n, _ in m.named_parameters()
@@ -257,6 +259,39 @@ def convert_yolov8_to_msattn13(
 ) -> Path:
     """Convert an official YOLOv8 checkpoint into an Ablation Stage-1+3 checkpoint (``yolov8{scale}-msattn13.pt``)."""
     return convert_yolov8_to_msmid(src=src, dst=dst, ch=ch, cfg=cfg, variant="msattn13", verbose=verbose)
+
+
+def convert_yolov8_to_msrf_ca(
+    src: str | Path = "yolov8m.pt",
+    dst: str | Path | None = None,
+    ch: int = 4,
+    cfg: str | None = None,
+    verbose: bool = True,
+) -> Path:
+    """Convert an official YOLOv8 checkpoint into an MSRF + Coordinate Attention checkpoint (``yolov8{scale}-msrf-ca.pt``)."""
+    return convert_yolov8_to_msmid(src=src, dst=dst, ch=ch, cfg=cfg, variant="msrf-ca", verbose=verbose)
+
+
+def convert_yolov8_to_msrf_ca_p3(
+    src: str | Path = "yolov8m.pt",
+    dst: str | Path | None = None,
+    ch: int = 4,
+    cfg: str | None = None,
+    verbose: bool = True,
+) -> Path:
+    """Convert an official YOLOv8 checkpoint into a P3-only MSRF + CA checkpoint (``yolov8{scale}-msrf-ca-p3.pt``)."""
+    return convert_yolov8_to_msmid(src=src, dst=dst, ch=ch, cfg=cfg, variant="msrf-ca-p3", verbose=verbose)
+
+
+def convert_yolov8_to_msrf_ca_p34(
+    src: str | Path = "yolov8m.pt",
+    dst: str | Path | None = None,
+    ch: int = 4,
+    cfg: str | None = None,
+    verbose: bool = True,
+) -> Path:
+    """Convert an official YOLOv8 checkpoint into a P3+P4 MSRF + CA checkpoint (``yolov8{scale}-msrf-ca-p34.pt``)."""
+    return convert_yolov8_to_msmid(src=src, dst=dst, ch=ch, cfg=cfg, variant="msrf-ca-p34", verbose=verbose)
 
 
 def get_msmid_weights(name: str, file: str | Path) -> str:
