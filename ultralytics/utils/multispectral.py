@@ -62,12 +62,25 @@ def _map_key(k: str, progressive: bool = False) -> list[str]:
 
 
 def _stem_weights(w: torch.Tensor, n_a: int, n_b: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """Build stream A (G, R) and stream B (n_b bands) stem conv weights from an RGB stem conv weight."""
+    """Build stream A and stream B stem conv weights from an RGB stem conv weight.
+
+    Supports:
+        - ``n_a == 2`` (3ch/4ch): stream A = ``(G, R)``, stream B = ``(NIR|RE)``
+        - ``n_a == 1, n_b == 1`` (2ch Base): stream A = ``(G,)``, stream B = ``(R,)``
+    """
     wr, wg, wb = (w[:, RGB[c] : RGB[c] + 1] for c in "RGB")
-    assert n_a == 2, "stream A is expected to receive exactly 2 bands (G, R)"
-    w_a = torch.cat([wg + wb / 2, wr + wb / 2], 1)  # (G, R) order as stored in the TIFF
-    w_b = w.sum(1, keepdim=True).repeat(1, n_b, 1, 1) / n_b
-    return w_a, w_b
+    if n_a == 2:
+        w_a = torch.cat([wg + wb / 2, wr + wb / 2], 1)  # (G, R) order as stored in the TIFF
+        w_b = w.sum(1, keepdim=True).repeat(1, n_b, 1, 1) / n_b
+        return w_a, w_b
+    if n_a == 1 and n_b == 1:
+        ref_mag = w.sum(1, keepdim=True).abs().mean()
+        w_a = wg + wb / 2
+        w_a = w_a * (ref_mag / w_a.sum(1, keepdim=True).abs().mean().clamp(min=1e-12))
+        w_b = wr + wb / 2
+        w_b = w_b * (ref_mag / w_b.sum(1, keepdim=True).abs().mean().clamp(min=1e-12))
+        return w_a, w_b
+    raise AssertionError(f"Unsupported stream channel split: n_a={n_a}, n_b={n_b}")
 
 
 def convert_yolov8_to_msmid(

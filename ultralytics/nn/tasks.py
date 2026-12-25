@@ -352,14 +352,20 @@ class BaseModel(torch.nn.Module):
     def _adapt_ms_stems(self, csd, updated_csd, state_dict):
         """Transfer stem conv weights of multispectral (MSSplit) streams whose input channel count differs.
 
-        E.g. a 4ch (G,R,NIR,RE) checkpoint has a 2-channel stem in stream B, while a 3ch (G,R,NIR) model needs a
-        1-channel stem. Shared input channels are copied; missing channels are filled with the mean of the source
-        channels, and the result is rescaled so the expected activation magnitude is preserved.
+        E.g. a 4ch (G,R,NIR,RE) checkpoint has 2-channel stems, while a 3ch (G,R,NIR) model needs a 1-channel stem
+        in stream B and a 2ch (G,R) dual-stream model needs 1-channel stems in both stream A (G) and stream B (R).
+        For 2ch (G,R), stream A receives the pretrained G channel and stream B receives the pretrained R channel
+        from the checkpoint's visible stem when available, rescaled to preserve expected activation magnitude.
 
         Returns:
             (int): Number of adapted tensors.
         """
         n = 0
+        # Locate stream 0's stem weight in the checkpoint so 2ch (G|R) stream B can inherit the R filter
+        vis_stem_key = next(
+            (f"model.{j + 1}.conv.weight" for j, mod in enumerate(self.model) if isinstance(mod, MSSplit) and mod.stream == 0),
+            None,
+        )
         for i, m in enumerate(self.model):
             if not isinstance(m, MSSplit) or i + 1 >= len(self.model):
                 continue
@@ -370,12 +376,19 @@ class BaseModel(torch.nn.Module):
             if w_dst.shape[0] != w_src.shape[0] or w_dst.shape[2:] != w_src.shape[2:]:
                 continue
             c_dst, c_src = w_dst.shape[1], w_src.shape[1]
-            c = min(c_dst, c_src)
             w = torch.empty_like(w_dst)
-            w[:, :c] = w_src[:, :c]
-            if c_dst > c_src:
-                w[:, c_src:] = w_src.mean(1, keepdim=True)
-            w *= w_src.sum(1, keepdim=True).abs().mean() / w.sum(1, keepdim=True).abs().mean().clamp(min=1e-12)
+            if m.c1 == 2 and m.stream == 1 and c_dst == 1 and vis_stem_key in csd and csd[vis_stem_key].shape[1] >= 2:
+                # 2ch (G|R) stream B receives R: inherit channel 1 (w_R) from checkpoint's visible (G,R) stem
+                w_vis = csd[vis_stem_key]
+                w[:, :1] = w_vis[:, 1:2]
+                ref_mag = w_vis.sum(1, keepdim=True).abs().mean()
+            else:
+                c = min(c_dst, c_src)
+                w[:, :c] = w_src[:, :c]
+                if c_dst > c_src:
+                    w[:, c_src:] = w_src.mean(1, keepdim=True)
+                ref_mag = w_src.sum(1, keepdim=True).abs().mean()
+            w *= ref_mag / w.sum(1, keepdim=True).abs().mean().clamp(min=1e-12)
             w_dst.copy_(w)
             n += 1
         return n

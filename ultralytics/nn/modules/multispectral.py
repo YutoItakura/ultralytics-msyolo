@@ -41,39 +41,52 @@ __all__ = (
 class MSSplit(nn.Module):
     """Select the channels for one stream of a dual-backbone multispectral model.
 
+    Supported input channel layouts (on-disk TIFF band order):
+        - 2ch ``(G, R)``: stream 0 -> ``(G,)``, stream 1 -> ``(R,)``
+        - 3ch ``(G, R, NIR|RE)``: stream 0 -> ``(G, R)``, stream 1 -> ``(NIR|RE,)``
+        - 4ch ``(G, R, NIR, RE)``: stream 0 -> ``(G, R)``, stream 1 -> ``(NIR, RE)``
+
     Attributes:
-        stream (int): 0 selects the visible (G, R) stream, 1 selects the remaining bands (NIR / RE).
+        stream (int): 0 selects stream A (G or G,R), 1 selects stream B (R or NIR/RE).
         c1 (int): Number of input image channels.
         idx (list[int]): Channel indices gathered from the network input.
 
     Examples:
-        >>> x = torch.randn(1, 4, 64, 64)  # (G, R, NIR, RE)
-        >>> MSSplit(4, 0)(x).shape  # (G, R)
-        torch.Size([1, 2, 64, 64])
-        >>> MSSplit(4, 1)(x).shape  # (NIR, RE)
-        torch.Size([1, 2, 64, 64])
+        >>> x2 = torch.randn(1, 2, 64, 64)  # (G, R)
+        >>> MSSplit(2, 0)(x2).shape, MSSplit(2, 1)(x2).shape
+        (torch.Size([1, 1, 64, 64]), torch.Size([1, 1, 64, 64]))
+        >>> x4 = torch.randn(1, 4, 64, 64)  # (G, R, NIR, RE)
+        >>> MSSplit(4, 0)(x4).shape, MSSplit(4, 1)(x4).shape
+        (torch.Size([1, 2, 64, 64]), torch.Size([1, 2, 64, 64]))
     """
 
     def __init__(self, c1: int, stream: int = 0, n_vis: int = 2, flip3: bool = True):
         """Initialize MSSplit.
 
         Args:
-            c1 (int): Number of input channels of the full multispectral image.
-            stream (int): 0 for the visible (G, R) stream, 1 for the remaining bands.
-            n_vis (int): Number of leading visible bands in the TIFF (default 2 -> G, R).
+            c1 (int): Number of input channels of the full multispectral image (2, 3, or 4+).
+            stream (int): 0 for stream A, 1 for stream B.
+            n_vis (int): Number of leading channels for stream A when ``c1 > n_vis`` (default 2 -> G, R).
+                When ``c1 == 2``, automatically splits 1:1 into ``(G,)`` and ``(R,)``.
             flip3 (bool): Compensate the BGR->RGB channel reversal Ultralytics applies to 3-channel inputs.
         """
         super().__init__()
-        if c1 <= n_vis:
+        if c1 < 2:
             raise ValueError(
-                f"MSSplit requires more than {n_vis} input channels (got {c1}). "
-                f"Use 3ch (G,R,NIR|RE) or 4ch (G,R,NIR,RE) TIFF images and set 'channels' in the dataset YAML."
+                f"MSSplit requires at least 2 input channels (got {c1}). "
+                f"Use 2ch (G,R), 3ch (G,R,NIR|RE), or 4ch (G,R,NIR,RE) TIFF images and set 'channels' in the dataset YAML."
             )
-        self.c1, self.stream, self.n_vis, self.flip3 = c1, stream, n_vis, flip3
+        split = 1 if c1 == 2 else n_vis
+        if c1 <= split:
+            raise ValueError(
+                f"MSSplit requires more than {split} input channels (got {c1}). "
+                f"Use 2ch (G,R), 3ch (G,R,NIR|RE), or 4ch (G,R,NIR,RE) TIFF images and set 'channels' in the dataset YAML."
+            )
+        self.c1, self.stream, self.n_vis, self.flip3 = c1, stream, split, flip3
         order = list(range(c1))  # on-disk band index -> tensor channel index
         if flip3 and c1 == 3:
             order = order[::-1]  # 3ch tensors arrive reversed: tensor[k] = disk[2 - k]
-        bands = list(range(n_vis)) if stream == 0 else list(range(n_vis, c1))
+        bands = list(range(split)) if stream == 0 else list(range(split, c1))
         self.idx = [order[b] for b in bands]
         self.c2 = len(self.idx)
         # Contiguous ascending slices are cheaper (and export-friendly) than gathers
