@@ -42,33 +42,36 @@ class MSSplit(nn.Module):
     """Select the channels for one stream of a dual-backbone multispectral model.
 
     Supported input channel layouts (on-disk TIFF band order):
-        - 2ch ``(G, R)``: stream 0 -> ``(G,)``, stream 1 -> ``(R,)``
+        - 2ch ``(G, R)``: by default (``split_2ch=False``), both streams receive ``(G, R)`` as a capacity- and
+          architecture-matched visible-only control (``G, R | G, R``). Set ``split_2ch=True`` to split 1:1 into
+          ``(G,)`` and ``(R,)``.
         - 3ch ``(G, R, NIR|RE)``: stream 0 -> ``(G, R)``, stream 1 -> ``(NIR|RE,)``
         - 4ch ``(G, R, NIR, RE)``: stream 0 -> ``(G, R)``, stream 1 -> ``(NIR, RE)``
 
     Attributes:
-        stream (int): 0 selects stream A (G or G,R), 1 selects stream B (R or NIR/RE).
+        stream (int): 0 selects stream A (visible G, R), 1 selects stream B (G, R for 2ch control, or NIR/RE).
         c1 (int): Number of input image channels.
         idx (list[int]): Channel indices gathered from the network input.
 
     Examples:
         >>> x2 = torch.randn(1, 2, 64, 64)  # (G, R)
         >>> MSSplit(2, 0)(x2).shape, MSSplit(2, 1)(x2).shape
-        (torch.Size([1, 1, 64, 64]), torch.Size([1, 1, 64, 64]))
+        (torch.Size([1, 2, 64, 64]), torch.Size([1, 2, 64, 64]))
         >>> x4 = torch.randn(1, 4, 64, 64)  # (G, R, NIR, RE)
         >>> MSSplit(4, 0)(x4).shape, MSSplit(4, 1)(x4).shape
         (torch.Size([1, 2, 64, 64]), torch.Size([1, 2, 64, 64]))
     """
 
-    def __init__(self, c1: int, stream: int = 0, n_vis: int = 2, flip3: bool = True):
+    def __init__(self, c1: int, stream: int = 0, n_vis: int = 2, flip3: bool = True, split_2ch: bool = False):
         """Initialize MSSplit.
 
         Args:
             c1 (int): Number of input channels of the full multispectral image (2, 3, or 4+).
             stream (int): 0 for stream A, 1 for stream B.
-            n_vis (int): Number of leading channels for stream A when ``c1 > n_vis`` (default 2 -> G, R).
-                When ``c1 == 2``, automatically splits 1:1 into ``(G,)`` and ``(R,)``.
+            n_vis (int): Number of leading visible bands for stream A (default 2 -> G, R).
             flip3 (bool): Compensate the BGR->RGB channel reversal Ultralytics applies to 3-channel inputs.
+            split_2ch (bool): For 2-channel ``(G, R)`` inputs, False (default) duplicates ``(G, R)`` to both streams
+                (``G, R | G, R``); True splits 1:1 into ``(G,)`` and ``(R,)``.
         """
         super().__init__()
         if c1 < 2:
@@ -76,17 +79,22 @@ class MSSplit(nn.Module):
                 f"MSSplit requires at least 2 input channels (got {c1}). "
                 f"Use 2ch (G,R), 3ch (G,R,NIR|RE), or 4ch (G,R,NIR,RE) TIFF images and set 'channels' in the dataset YAML."
             )
-        split = 1 if c1 == 2 else n_vis
-        if c1 <= split:
-            raise ValueError(
-                f"MSSplit requires more than {split} input channels (got {c1}). "
-                f"Use 2ch (G,R), 3ch (G,R,NIR|RE), or 4ch (G,R,NIR,RE) TIFF images and set 'channels' in the dataset YAML."
-            )
-        self.c1, self.stream, self.n_vis, self.flip3 = c1, stream, split, flip3
+        self.c1, self.stream, self.flip3, self.split_2ch = c1, stream, flip3, split_2ch
         order = list(range(c1))  # on-disk band index -> tensor channel index
         if flip3 and c1 == 3:
             order = order[::-1]  # 3ch tensors arrive reversed: tensor[k] = disk[2 - k]
-        bands = list(range(split)) if stream == 0 else list(range(split, c1))
+        if c1 == 2 and not split_2ch:
+            self.n_vis = 2
+            bands = [0, 1]  # duplicate (G, R) to both streams for capacity-matched dual-stream Base
+        else:
+            split = 1 if c1 == 2 else n_vis
+            if c1 <= split:
+                raise ValueError(
+                    f"MSSplit requires more than {split} input channels (got {c1}). "
+                    f"Use 2ch (G,R), 3ch (G,R,NIR|RE), or 4ch (G,R,NIR,RE) TIFF images and set 'channels' in the dataset YAML."
+                )
+            self.n_vis = split
+            bands = list(range(split)) if stream == 0 else list(range(split, c1))
         self.idx = [order[b] for b in bands]
         self.c2 = len(self.idx)
         # Contiguous ascending slices are cheaper (and export-friendly) than gathers
